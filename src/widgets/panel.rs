@@ -1,8 +1,5 @@
 //! The Widgets tab: three tiles side by side.
 
-use std::f32::consts::TAU;
-
-use windows::Foundation::Numerics::Vector2;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION;
 
@@ -19,7 +16,7 @@ use crate::popups::PopupKind;
 use crate::settings::edit::{save_key, toml_string};
 use crate::ui::field::Field;
 use crate::ui::hit::{Action, HitRegion};
-use crate::ui::painter::{Align, Painter, TextStyle};
+use crate::ui::painter::{arc, Align, Painter, TextStyle};
 
 const GAP: f32 = 8.0;
 const DRIVES_W: f32 = 148.0;
@@ -82,18 +79,6 @@ fn button(p: &mut Painter, r: RectF, a: WidgetAction, hits: &mut Vec<HitRegion>)
     let c = faint(p.theme.text, BUTTON_ALPHA);
     p.round_rect(r, r.h.min(r.w) / 2.0, c);
     hits.push(HitRegion { rect: r, action: Action::Widget(a), drag: false });
-}
-
-/// Points round a circle from the top, clockwise, for `part` (0..=1) of it.
-fn arc(cx: f32, cy: f32, r: f32, part: f32) -> Vec<Vector2> {
-    const STEPS: f32 = 96.0;
-    let n = (STEPS * part.clamp(0.0, 1.0)).ceil().max(1.0) as usize;
-    (0..=n)
-        .map(|i| {
-            let (sin, cos) = (TAU * part.clamp(0.0, 1.0) * i as f32 / n as f32).sin_cos();
-            Vector2 { x: cx + r * sin, y: cy - r * cos }
-        })
-        .collect()
 }
 
 /// Whether to ask for the weather again on opening the tab.
@@ -289,6 +274,15 @@ impl Panel for WidgetsPanel {
 
     fn on_open(&mut self, ctx: &mut Ctx) {
         self.follow(ctx);
+        if self.report.is_none() {
+            if let Some((place, r)) = weather::last_report() {
+                if place == self.place {
+                    self.report = Some(r);
+                    self.trouble = None;
+                    self.asked = Some(now_ms());
+                }
+            }
+        }
         self.ask(ctx);
         self.drives = drives::read();
     }
@@ -326,13 +320,18 @@ impl Panel for WidgetsPanel {
             }
             WidgetAction::Start(m) => {
                 self.timer = self.timer.start(*m, now_ms());
+                timer::remember(self.timer);
                 timer::wait(self.timer, ctx.tx.clone());
             }
             WidgetAction::PauseOrGoOn => {
                 self.timer = self.timer.pause_or_go_on(now_ms());
+                timer::remember(self.timer);
                 timer::wait(self.timer, ctx.tx.clone());
             }
-            WidgetAction::Stop => self.timer = self.timer.stop(),
+            WidgetAction::Stop => {
+                self.timer = self.timer.stop();
+                timer::remember(self.timer);
+            }
         }
         true
     }
@@ -353,6 +352,7 @@ impl Panel for WidgetsPanel {
             AppEvent::TimerEnded(run) => {
                 let Some(t) = self.timer.ended(*run) else { return false };
                 self.timer = t;
+                timer::remember(t);
                 self.popups.push(PopupKind::Timer { minutes: t.minutes });
                 unsafe {
                     let _ = MessageBeep(MB_ICONINFORMATION);
@@ -397,6 +397,7 @@ impl Panel for WidgetsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Foundation::Numerics::Vector2;
 
     #[test]
     fn weather_is_asked_again_after_half_an_hour_or_sooner_after_a_failure() {

@@ -1,9 +1,12 @@
 //! Weather from Open-Meteo (free, no account). Asked only once the user has
 //! typed a place; the place's name and position are all that is sent.
 
+use std::sync::Mutex;
+
 use serde_json::Value;
 
 use super::sky::Sky;
+use super::timer::now_ms;
 use crate::calendar::dates::Day;
 use crate::config::TempUnit;
 use crate::events::{AppEvent, EventSender};
@@ -12,6 +15,21 @@ use crate::net::{Net, url_encode};
 
 /// Days shown after today.
 pub const DAYS: usize = 3;
+
+/// The latest report that came back, with when it was asked for and the
+/// place as typed. Both the Widgets and Home tabs read it, so a place asked
+/// once is not asked again while the answer is fresh.
+static LAST: Mutex<Option<(u64, String, Report)>> = Mutex::new(None);
+
+/// How long a cached report counts as fresh.
+const FRESH_MS: u64 = 30 * 60_000;
+
+/// The cached report for its place, when it is still fresh.
+pub fn last_report() -> Option<(String, Report)> {
+    let g = LAST.lock().ok()?;
+    let (at, place, r) = g.as_ref()?;
+    (now_ms().saturating_sub(*at) < FRESH_MS).then(|| (place.clone(), r.clone()))
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DayAhead {
@@ -151,6 +169,11 @@ pub fn fetch(place: String, tx: EventSender) {
             log::debug(&format!("weather failed: {:#010x}", e.code().0));
             Err(Trouble::Offline)
         });
+        if let Ok(r) = &answer {
+            if let Ok(mut g) = LAST.lock() {
+                *g = Some((now_ms(), place.clone(), r.clone()));
+            }
+        }
         tx.send(AppEvent::Weather { place, answer });
     });
 }

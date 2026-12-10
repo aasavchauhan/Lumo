@@ -1,6 +1,7 @@
 //! A countdown: runs, pauses, ends. Times are in ms on Windows' uptime
 //! clock, which also runs while the PC sleeps.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -78,6 +79,22 @@ pub fn left_text(ms: u64) -> String {
 
 pub fn now_ms() -> u64 {
     unsafe { GetTickCount64() }
+}
+
+/// The timer as the Widgets tab last left it, for the Home tab's read-only
+/// status tile. The Widgets tab updates it at every change.
+static CURRENT: Mutex<Timer> = Mutex::new(Timer { state: State::Idle, minutes: 0, run: 0 });
+
+/// The timer as the Widgets tab last left it.
+pub fn current() -> Timer {
+    CURRENT.lock().map(|t| *t).unwrap_or_default()
+}
+
+/// Remember the timer's new state (called by the Widgets tab).
+pub fn remember(t: Timer) {
+    if let Ok(mut g) = CURRENT.lock() {
+        *g = t;
+    }
 }
 
 /// Sends `TimerEnded` when the running `t` runs out.

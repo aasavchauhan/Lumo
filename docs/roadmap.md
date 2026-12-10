@@ -48,7 +48,7 @@ git fetch upstream
 
 ### v0.2 Home Polish
 - **#2 Home dashboard (Vayli-style)** (`feature`, `polish`)
-  - [ ] One screen: Clock + System rings + Screen Time + Clipboard + Notes + Now Playing
+  - [x] One screen: Clock + System rings + Screen Time + Clipboard + Notes + Now Playing (Home tab on `feat/home-dashboard`, 2026-12-11; rows 1-2 + Recent tile, timer as a live chip)
   - [ ] Big numbers, consistent card size / spacing / font
   - [ ] Fix truncation (clipboard / notes / now-playing previews)
   - [ ] Accent: teal, not Vayli orange

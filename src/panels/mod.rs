@@ -12,6 +12,7 @@ use crate::ui::painter::Painter;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum PanelId {
+    Home,
     Music,
     Ai,
     Calendar,
@@ -31,6 +32,7 @@ pub enum PanelId {
 impl PanelId {
     pub fn config_name(self) -> &'static str {
         match self {
+            PanelId::Home => "home",
             PanelId::Music => "music",
             PanelId::Ai => "ai",
             PanelId::Calendar => "calendar",
@@ -50,6 +52,7 @@ impl PanelId {
 
     pub fn from_config_name(s: &str) -> Option<PanelId> {
         match s.to_ascii_lowercase().as_str() {
+            "home" => Some(PanelId::Home),
             "music" => Some(PanelId::Music),
             "ai" => Some(PanelId::Ai),
             "calendar" => Some(PanelId::Calendar),
@@ -70,6 +73,7 @@ impl PanelId {
 
     pub fn title(self) -> &'static str {
         match self {
+            PanelId::Home => "Home",
             PanelId::Music => "Music",
             PanelId::Ai => "AI",
             PanelId::Calendar => "Calendar",
@@ -90,6 +94,7 @@ impl PanelId {
     /// Segoe Fluent Icons glyph for the tab.
     pub fn glyph(self) -> char {
         match self {
+            PanelId::Home => '\u{E80F}',
             PanelId::Music => '\u{E8D6}',
             PanelId::Ai => '\u{E99A}',
             PanelId::Calendar => '\u{E787}',

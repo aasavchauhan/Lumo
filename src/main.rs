@@ -12,6 +12,7 @@ mod notes;
 mod notifications;
 mod config;
 mod events;
+mod home;
 mod kept;
 mod layout;
 mod log;

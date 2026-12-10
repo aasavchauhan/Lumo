@@ -200,6 +200,7 @@ fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Op
 
 fn make_panel(id: PanelId, tx: &EventSender) -> Box<dyn Panel> {
     match id {
+        PanelId::Home => Box::new(crate::home::panel::HomePanel::new()),
         PanelId::Music => Box::new(MusicPanel::new(tx.clone())),
         PanelId::Ai => Box::new(crate::ai::panel::AiPanel::default()),
         PanelId::Calendar => Box::new(crate::calendar::panel::CalendarPanel::new(tx)),
@@ -873,6 +874,14 @@ impl App {
         f(self.panels[self.active].as_mut(), &mut ctx)
     }
 
+    /// Gives an action to the Music tab (the Home tab's play buttons).
+    fn forward_music(&mut self, a: &Action) -> bool {
+        let Some(idx) = self.panels.iter().position(|p| p.id() == PanelId::Music) else { return false };
+        let hwnd = self.tx.hwnd();
+        let mut ctx = Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd, dev: &self.dev };
+        self.panels[idx].on_action(a, &mut ctx)
+    }
+
     /// The dock's battery was clicked: the notch's Quick Controls, or
     /// Windows' own quick settings when the notch can't show them.
     fn open_controls(&mut self) {
@@ -895,9 +904,15 @@ impl App {
         }
     }
 
-    /// Opened by the pointer: the calendar instead of an empty Music tab.
+    /// Opened by the pointer: Home first, or the calendar instead of an
+    /// empty Music tab when Home is not there.
     fn pick_first_tab(&mut self) {
         let at = |id| self.panels.iter().position(|p| p.id() == id);
+        if let Some(home) = at(PanelId::Home) {
+            self.active = home;
+            self.stood_in = false;
+            return;
+        }
         let playing = self.panels.iter().any(|p| p.live().is_some());
         (self.active, self.stood_in) = first_tab(self.active, at(PanelId::Music), at(PanelId::Calendar), playing, self.stood_in);
     }
@@ -952,7 +967,15 @@ impl App {
                 false
             }
             #[allow(unreachable_patterns)]
-            a => self.with_active(|p, ctx| p.on_action(a, ctx)),
+            a => {
+                let handled = self.with_active(|p, ctx| p.on_action(a, ctx));
+                if !handled && matches!(a, Action::Music(_)) {
+                    // The Home tab's play buttons reach the Music tab's session.
+                    self.forward_music(a)
+                } else {
+                    handled
+                }
+            }
         };
         if redraw {
             self.redraw();

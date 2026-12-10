@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::f32::consts::TAU;
 
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::UI::Composition::CompositionDrawingSurface;
@@ -78,6 +79,18 @@ fn d2d_color(c: Rgba) -> D2D1_COLOR_F {
 
 fn d2d_rect(r: RectF) -> D2D_RECT_F {
     D2D_RECT_F { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h }
+}
+
+/// Points round a circle from the top, clockwise, for `part` (0..=1) of it.
+pub fn arc(cx: f32, cy: f32, r: f32, part: f32) -> Vec<Vector2> {
+    const STEPS: f32 = 96.0;
+    let n = (STEPS * part.clamp(0.0, 1.0)).ceil().max(1.0) as usize;
+    (0..=n)
+        .map(|i| {
+            let (sin, cos) = (TAU * part.clamp(0.0, 1.0) * i as f32 / n as f32).sin_cos();
+            Vector2 { x: cx + r * sin, y: cy - r * cos }
+        })
+        .collect()
 }
 
 pub struct Painter<'a> {
