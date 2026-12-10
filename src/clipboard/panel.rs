@@ -64,6 +64,8 @@ const TABS: [(&str, Option<ClipKind>); 5] = [
 pub enum ClipAction {
     Tab(Option<ClipKind>),
     FocusSearch,
+    /// Show the item in the detail pane (does not copy it).
+    Select(u64),
     Copy(u64),
     Pin(u64, bool),
     Delete(u64),
@@ -94,6 +96,30 @@ pub fn clear_confirmed(armed_at: Option<u64>, now: u64) -> bool {
     armed_at.is_some_and(|t| now.saturating_sub(t) <= CLEAR_CONFIRM_MS)
 }
 
+/// Items per tab, in `TABS` order (All, Text, Links, Images, Files).
+pub fn tab_counts(items: &[ClipItem]) -> [usize; 5] {
+    let mut counts = [0; 5];
+    counts[0] = items.len();
+    for i in items {
+        counts[match i.kind {
+            ClipKind::Text => 1,
+            ClipKind::Link => 2,
+            ClipKind::Image => 3,
+            ClipKind::Files => 4,
+        }] += 1;
+    }
+    counts
+}
+
+/// The item the detail pane shows: the selection when it is still listed,
+/// otherwise the newest listed item.
+pub fn pick_selected(shown: &[ClipItem], selected: Option<u64>) -> Option<u64> {
+    if selected.is_some_and(|id| shown.iter().any(|i| i.id == id)) {
+        selected
+    } else {
+        shown.first().map(|i| i.id)
+    }
+}
 /// The host of a link, for the card's headline.
 pub fn link_host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -136,6 +162,8 @@ pub struct ClipPanel {
     max_items: usize,
     /// When the bin was clicked once; a second click soon after clears.
     clear_armed: Option<u64>,
+    /// Item shown in the detail pane; falls back to the newest listed item.
+    selected: Option<u64>,
 }
 
 impl ClipPanel {
@@ -155,6 +183,7 @@ impl ClipPanel {
             last_save: 0,
             max_items: max,
             clear_armed: None,
+            selected: None,
         }
     }
 
@@ -309,11 +338,13 @@ impl ClipPanel {
 
     fn draw_head(&self, p: &mut Painter, r: RectF, hits: &mut Vec<HitRegion>) {
         let theme = p.theme.clone();
+        let counts = tab_counts(&self.store.items);
         let mut x = r.x;
-        for (label, kind) in TABS {
+        for (i, (label, kind)) in TABS.iter().enumerate() {
+            let label = format!("{label} {}", counts[i]);
             let w = 12.0 + label.len() as f32 * 6.6;
             let pill = RectF { x, y: r.y, w, h: r.h };
-            let on = self.tab == kind;
+            let on = self.tab == *kind;
             if on {
                 p.round_rect(pill, r.h / 2.0, faint(theme.text, 0x1F));
             }
@@ -324,8 +355,8 @@ impl ClipPanel {
                 align: Align::Center,
                 ..TextStyle::default()
             };
-            p.text(label, pill, &st);
-            hits.push(HitRegion { rect: pill, action: Action::Clip(ClipAction::Tab(kind)), drag: false });
+            p.text(&label, pill, &st);
+            hits.push(HitRegion { rect: pill, action: Action::Clip(ClipAction::Tab(*kind)), drag: false });
             x += w + 2.0;
         }
         // Right side: pause, clear, search.
@@ -363,7 +394,7 @@ impl ClipPanel {
         let theme = p.theme.clone();
         p.round_rect(r, CARD_R, faint(theme.text, 0x12));
         let body = RectF { x: r.x + 10.0, y: r.y + 10.0, w: r.w - 20.0, h: r.h - FOOT_H - 12.0 };
-        hits.push(HitRegion { rect: RectF { h: r.h - FOOT_H, ..r }, action: Action::Clip(ClipAction::Copy(it.id)), drag: false });
+        hits.push(HitRegion { rect: RectF { h: r.h - FOOT_H, ..r }, action: Action::Clip(ClipAction::Select(it.id)), drag: false });
         match it.kind {
             ClipKind::Image => match self.thumbs.get(&it.id) {
                 Some(b) => p.image(b, RectF { x: r.x + 4.0, y: r.y + 4.0, w: r.w - 8.0, h: r.h - FOOT_H - 6.0 }, CARD_R - 4.0),
@@ -425,6 +456,73 @@ impl ClipPanel {
         hits.push(HitRegion { rect: pin, action: Action::Clip(ClipAction::Pin(it.id, !it.pinned)), drag: false });
     }
 
+    /// The selected item in full: kind, age, content, and a Copy button.
+    /// Private items stay masked here too; copying still works.
+    fn draw_detail(&self, p: &mut Painter, r: RectF, it: &ClipItem, now: i64, hits: &mut Vec<HitRegion>) {
+        let theme = p.theme.clone();
+        p.round_rect(r, CARD_R, faint(theme.text, 0x12));
+        let x = r.x + 12.0;
+        let w = r.w - 24.0;
+        let (glyph, label) = match it.kind {
+            ClipKind::Text => (GLYPH_TEXT, "Text"),
+            ClipKind::Link => (GLYPH_LINK, "Link"),
+            ClipKind::Image => (GLYPH_IMAGE, "Image"),
+            ClipKind::Files => (GLYPH_FILES, "Files"),
+        };
+        p.icon(glyph, RectF { x, y: r.y + 10.0, w: 16.0, h: 16.0 }, 12.0, theme.accent);
+        let mut title = label.to_string();
+        if it.pinned {
+            title.push_str(" · Pinned");
+        }
+        let head = TextStyle { size: 11.5, weight: 700, color: theme.text, ..TextStyle::default() };
+        p.text(&title, RectF { x: x + 20.0, y: r.y + 10.0, w: w - 70.0, h: 16.0 }, &head);
+        let age = TextStyle { size: 11.0, weight: 600, color: theme.subtext, align: Align::Right, ..TextStyle::default() };
+        p.text(&relative_time(now, it.at_ms), RectF { x: r.x + r.w - 62.0, y: r.y + 10.0, w: 50.0, h: 16.0 }, &age);
+        let body = RectF { x, y: r.y + 34.0, w, h: r.h - 34.0 - 40.0 };
+        match it.kind {
+            ClipKind::Text | ClipKind::Link if it.private => {
+                p.icon(GLYPH_LOCK, RectF { x, y: body.y, w: 20.0, h: 20.0 }, 14.0, theme.accent);
+                let dots = TextStyle { size: 16.0, weight: 700, color: theme.text, ..TextStyle::default() };
+                p.text(&"\u{2022}".repeat(8), RectF { y: body.y + 28.0, h: 22.0, ..body }, &dots);
+                let st = TextStyle { size: 11.0, color: theme.subtext, ellipsis: false, ..TextStyle::default() };
+                p.text("Hidden (password). The Copy button below still copies it.", RectF { y: body.y + 54.0, h: body.h - 54.0, ..body }, &st);
+            }
+            ClipKind::Text => {
+                let st = TextStyle { size: 12.0, color: theme.text, ellipsis: false, ..TextStyle::default() };
+                let t: String = it.text.as_deref().unwrap_or("").chars().take(2000).collect();
+                p.text(t.trim(), body, &st);
+            }
+            ClipKind::Link => {
+                let url = it.text.as_deref().unwrap_or("").trim();
+                let host = TextStyle { size: 13.0, weight: 700, color: theme.text, ..TextStyle::default() };
+                p.text(link_host(url), RectF { y: body.y, h: 20.0, ..body }, &host);
+                let st = TextStyle { size: 11.0, color: theme.accent, ellipsis: false, ..TextStyle::default() };
+                p.text(url, RectF { y: body.y + 24.0, h: body.h - 24.0, ..body }, &st);
+            }
+            ClipKind::Image => match self.thumbs.get(&it.id) {
+                Some(b) => p.image(b, RectF { x, y: body.y, w, h: body.h }, CARD_R - 4.0),
+                None => p.icon(GLYPH_IMAGE, body, 22.0, theme.subtext),
+            },
+            ClipKind::Files => {
+                let name = TextStyle { size: 11.5, color: theme.text, ellipsis: false, ..TextStyle::default() };
+                for (i, f) in it.files.iter().map(|f| file_name(f)).take(5).enumerate() {
+                    p.text(f, RectF { y: body.y + i as f32 * 18.0, h: 18.0, ..body }, &name);
+                }
+                if it.files.len() > 5 {
+                    let more = format!("+{} more", it.files.len() - 5);
+                    let st = TextStyle { size: 11.0, color: theme.subtext, ..TextStyle::default() };
+                    p.text(&more, RectF { y: body.y + 5.0 * 18.0, h: 18.0, ..body }, &st);
+                }
+            }
+        }
+        // Big Copy button along the bottom.
+        let copy = RectF { x, y: r.y + r.h - 34.0, w, h: 26.0 };
+        p.round_rect(copy, copy.h / 2.0, theme.accent);
+        let st = TextStyle { size: 12.0, weight: 700, color: Rgba(0xFF, 0xFF, 0xFF, 0xFF), align: Align::Center, ..TextStyle::default() };
+        p.text("Copy", copy, &st);
+        hits.push(HitRegion { rect: copy, action: Action::Clip(ClipAction::Copy(it.id)), drag: false });
+    }
+
     fn draw_empty(&self, p: &mut Painter, r: RectF) {
         let theme = p.theme.clone();
         let mid = r.y + r.h / 2.0;
@@ -462,12 +560,15 @@ impl Panel for ClipPanel {
     fn draw(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) {
         let head = RectF { h: HEAD_H, ..area };
         self.draw_head(p, head, hits);
-        let strip = RectF { y: area.y + HEAD_H + 10.0, h: area.h - HEAD_H - 12.0, ..area };
+        let detail_w = 210.0;
+        let strip = RectF { y: area.y + HEAD_H + 10.0, w: area.w - detail_w - 10.0, h: area.h - HEAD_H - 12.0, ..area };
+        let detail = RectF { x: area.x + strip.w + 10.0, y: strip.y, w: detail_w, h: strip.h };
         let shown: Vec<ClipItem> = self.store.search(&self.search.text, self.tab).into_iter().cloned().collect();
         if shown.is_empty() {
             self.draw_empty(p, strip);
             return;
         }
+        self.selected = pick_selected(&shown, self.selected);
         self.scroll = clamp_scroll(self.scroll, shown.len(), CARD_W, CARD_GAP, strip.w);
         let now = now_unix_ms();
         p.push_clip(strip);
@@ -479,8 +580,13 @@ impl Panel for ClipPanel {
             self.draw_card(p, RectF { x, w: CARD_W, ..strip }, it, now, hits);
         }
         p.pop_clip();
+        if let Some(id) = self.selected {
+            if let Some(it) = shown.iter().find(|i| i.id == id) {
+                self.draw_detail(p, detail, it, now, hits);
+            }
+        }
         // Cards cut off at the edges must not take clicks outside the strip.
-        hits.retain(|h| !matches!(h.action, Action::Clip(_)) || h.rect.y < strip.y || overlaps(h.rect, strip));
+        hits.retain(|h| !matches!(h.action, Action::Clip(_)) || h.rect.y < strip.y || overlaps(h.rect, strip) || overlaps(h.rect, detail));
     }
 
     fn on_action(&mut self, a: &Action, ctx: &mut Ctx) -> bool {
@@ -491,6 +597,9 @@ impl Panel for ClipPanel {
                 self.scroll = 0.0;
             }
             ClipAction::FocusSearch => self.search.focus(ctx.hwnd),
+            ClipAction::Select(id) => {
+                self.selected = Some(*id);
+            }
             ClipAction::Copy(id) => {
                 self.search.release();
                 if self.copy_back(*id, ctx.hwnd) {
@@ -614,6 +723,31 @@ mod tests {
         assert_eq!(link_host("https://www.example.com/a/b?c"), "example.com");
         assert_eq!(link_host("http://x.y:8080"), "x.y:8080");
         assert_eq!(link_host("https://sub.site.io"), "sub.site.io");
+    }
+
+    #[test]
+    fn tab_counts_cover_every_kind() {
+        let items = vec![
+            ClipItem { id: 1, kind: ClipKind::Text, text: Some("a".into()), files: vec![], image_file: None, pinned: false, at_ms: 1, private: false },
+            ClipItem { id: 2, kind: ClipKind::Link, text: Some("https://x.y".into()), files: vec![], image_file: None, pinned: false, at_ms: 2, private: false },
+            ClipItem { id: 3, kind: ClipKind::Image, text: None, files: vec![], image_file: Some("a.png".into()), pinned: false, at_ms: 3, private: false },
+            ClipItem { id: 4, kind: ClipKind::Files, text: None, files: vec!["C:\\a.txt".into()], image_file: None, pinned: false, at_ms: 4, private: false },
+            ClipItem { id: 5, kind: ClipKind::Text, text: Some("b".into()), files: vec![], image_file: None, pinned: false, at_ms: 5, private: false },
+        ];
+        assert_eq!(tab_counts(&items), [5, 2, 1, 1, 1]);
+        assert_eq!(tab_counts(&[]), [0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn detail_pane_keeps_the_selection_or_falls_back_to_newest() {
+        let items = vec![
+            ClipItem { id: 1, kind: ClipKind::Text, text: Some("a".into()), files: vec![], image_file: None, pinned: false, at_ms: 1, private: false },
+            ClipItem { id: 2, kind: ClipKind::Text, text: Some("b".into()), files: vec![], image_file: None, pinned: false, at_ms: 2, private: false },
+        ];
+        assert_eq!(pick_selected(&items, Some(2)), Some(2));
+        assert_eq!(pick_selected(&items, Some(9)), Some(1), "a gone selection falls back");
+        assert_eq!(pick_selected(&items, None), Some(1));
+        assert_eq!(pick_selected(&[], Some(1)), None);
     }
 
     #[test]

@@ -30,6 +30,9 @@ pub enum TaskAction {
 pub const MIB: u64 = 1024 * 1024;
 const HISTORY: usize = 60;
 const TILE_H: f32 = 58.0;
+const RING_H: f32 = 52.0;
+const RING_R: f32 = 16.0;
+const RING_W: f32 = 4.5;
 const GAP: f32 = 6.0;
 const LIST_HEAD_H: f32 = 18.0;
 const ROW_H: f32 = 21.0;
@@ -94,6 +97,24 @@ pub fn rows_that_fit(height: f32, cap: usize) -> usize {
     ((height / ROW_H).floor().max(0.0) as usize).min(cap)
 }
 
+/// The list's first visible row, kept so at least one row stays on screen.
+pub fn clamp_list_scroll(offset: usize, total: usize, visible: usize) -> usize {
+    offset.min(total.saturating_sub(visible))
+}
+
+/// "2h 14m", "1d 3h", or "45m" for a tick count.
+pub fn fmt_uptime(ms: u64) -> String {
+    let mins = ms / 60_000;
+    let hours = mins / 60;
+    if hours >= 24 {
+        format!("{}d {}h", hours / 24, hours % 24)
+    } else if hours >= 1 {
+        format!("{hours}h {}m", mins % 60)
+    } else {
+        format!("{mins}m")
+    }
+}
+
 fn now_ms() -> u64 {
     unsafe { GetTickCount64() }
 }
@@ -115,6 +136,8 @@ pub struct TaskPanel {
     icons: HashMap<String, Option<ID2D1Bitmap1>>,
     end: EndState,
     end_procs: Vec<ProcId>,
+    /// First visible row of the apps list (wheel scroll).
+    scroll: usize,
 }
 
 impl TaskPanel {
@@ -127,6 +150,7 @@ impl TaskPanel {
             icons: HashMap::new(),
             end: EndState::Idle,
             end_procs: Vec::new(),
+            scroll: 0,
         }
     }
 
@@ -237,6 +261,41 @@ impl TaskPanel {
             Tile { label: "DISK", value: fmt_rate(s.disk_bps), points: h.disk.points(RATE_FLOOR), color: C_DISK },
             Tile { label: "NET", value: fmt_rate(s.net_bps), points: h.net.points(RATE_FLOOR), color: C_NET },
         ]
+    }
+
+    /// Rings for CPU, RAM and GPU, plus a details cell with uptime, memory
+    /// in GB, and disk / network rates. Fractions come only from what the
+    /// sampler already collects; the disk has no total, so it shows as a rate.
+    fn draw_rings(&self, p: &mut Painter, area: RectF, s: &SystemSample, accent: Rgba) {
+        let theme = p.theme.clone();
+        let cw = (area.w - GAP * 3.0) / 4.0;
+        let mem_pct = if s.mem_total > 0 { s.mem_used as f32 * 100.0 / s.mem_total as f32 } else { 0.0 };
+        let rings: [(&str, f32, String, Rgba); 3] = [
+            ("CPU", s.cpu / 100.0, format!("{:.0}%", s.cpu), accent),
+            ("RAM", mem_pct / 100.0, format!("{mem_pct:.0}%"), C_MEM),
+            ("GPU", s.gpu.map_or(0.0, |g| g / 100.0), s.gpu.map_or("—".into(), |g| format!("{g:.0}%")), C_GPU),
+        ];
+        for (i, (label, part, value, color)) in rings.iter().enumerate() {
+            let x = area.x + i as f32 * (cw + GAP);
+            let cx = x + cw / 2.0;
+            let cy = area.y + 4.0 + RING_R;
+            p.ring(cx, cy, RING_R, RING_W, *part, *color);
+            let val = TextStyle { size: 11.0, weight: 700, color: theme.text, align: Align::Center, ..TextStyle::default() };
+            p.text(value, RectF { x, y: cy - 7.0, w: cw, h: 14.0 }, &val);
+            let lab = TextStyle { size: 10.0, weight: 600, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
+            p.text(label, RectF { x, y: area.y + RING_H - 12.0, w: cw, h: 12.0 }, &lab);
+        }
+        let dx = area.x + 3.0 * (cw + GAP);
+        let st = TextStyle { size: 10.5, color: theme.text, ..TextStyle::default() };
+        let lines = [
+            format!("Up {}", fmt_uptime(now_ms())),
+            format!("RAM {} / {}", fmt_mem(s.mem_used), fmt_mem(s.mem_total)),
+            format!("Disk {}", fmt_rate(s.disk_bps)),
+            format!("Net {}", fmt_rate(s.net_bps)),
+        ];
+        for (i, line) in lines.iter().enumerate() {
+            p.text(line, RectF { x: dx, y: area.y + 3.0 + i as f32 * 12.0, w: cw, h: 12.0 }, &st);
+        }
     }
 
     fn draw_list_head(&self, p: &mut Painter, r: RectF, hits: &mut Vec<HitRegion>) {
@@ -358,17 +417,20 @@ impl Panel for TaskPanel {
             p.text("Measuring…", area, &st);
             return;
         };
+        let rings = RectF { x: area.x, y: area.y, w: area.w, h: RING_H };
+        self.draw_rings(p, rings, &s, theme.accent);
         let tiles = self.tiles(&s, theme.accent);
         let tw = (area.w - GAP * 4.0) / 5.0;
         for (i, t) in tiles.iter().enumerate() {
-            let r = RectF { x: area.x + i as f32 * (tw + GAP), y: area.y, w: tw, h: TILE_H };
+            let r = RectF { x: area.x + i as f32 * (tw + GAP), y: area.y + RING_H + GAP, w: tw, h: TILE_H };
             draw_tile(p, r, t);
         }
-        let head = RectF { x: area.x, y: area.y + TILE_H + GAP, w: area.w, h: LIST_HEAD_H };
+        let head = RectF { x: area.x, y: area.y + RING_H + GAP + TILE_H + GAP, w: area.w, h: LIST_HEAD_H };
         self.draw_list_head(p, head, hits);
         let top = head.y + LIST_HEAD_H + 2.0;
-        let n = rows_that_fit(area.y + area.h - top, s.apps.len());
-        for (i, row) in s.apps.iter().take(n).enumerate() {
+        let visible = rows_that_fit(area.y + area.h - top, s.apps.len());
+        self.scroll = clamp_list_scroll(self.scroll, s.apps.len(), visible);
+        for (i, row) in s.apps.iter().skip(self.scroll).take(visible).enumerate() {
             let r = RectF { x: area.x - 4.0, y: top + i as f32 * ROW_H, w: area.w + 8.0, h: ROW_H };
             self.draw_row(p, r, row, hits);
         }
@@ -382,6 +444,16 @@ impl Panel for TaskPanel {
             }
             _ => false,
         }
+    }
+
+    fn on_wheel(&mut self, delta: i32) -> bool {
+        let step = (delta / 120).unsigned_abs().max(1) as usize;
+        if delta > 0 {
+            self.scroll = self.scroll.saturating_sub(step);
+        } else {
+            self.scroll = self.scroll.saturating_add(step);
+        }
+        true
     }
 
     fn on_event(&mut self, e: &AppEvent, ctx: &mut Ctx) -> bool {
@@ -456,6 +528,23 @@ mod tests {
         assert_eq!(rows_that_fit(126.0, 8), 6);
         assert_eq!(rows_that_fit(126.0, 3), 3);
         assert_eq!(rows_that_fit(10.0, 8), 0);
+    }
+
+    #[test]
+    fn list_scroll_keeps_a_row_on_screen() {
+        assert_eq!(clamp_list_scroll(5, 10, 3), 5);
+        assert_eq!(clamp_list_scroll(9, 10, 3), 7, "cannot scroll past the last page");
+        assert_eq!(clamp_list_scroll(2, 2, 5), 0, "short list: no scroll");
+        assert_eq!(clamp_list_scroll(0, 10, 3), 0);
+    }
+
+    #[test]
+    fn uptime_reads_naturally() {
+        assert_eq!(fmt_uptime(0), "0m");
+        assert_eq!(fmt_uptime(90_000), "1m");
+        assert_eq!(fmt_uptime(3_600_000), "1h 0m");
+        assert_eq!(fmt_uptime(2 * 3_600_000 + 14 * 60_000), "2h 14m");
+        assert_eq!(fmt_uptime(25 * 3_600_000), "1d 1h");
     }
 
     #[test]

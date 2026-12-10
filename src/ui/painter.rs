@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::f32::consts::TAU;
 
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::UI::Composition::CompositionDrawingSurface;
@@ -78,6 +79,19 @@ fn d2d_color(c: Rgba) -> D2D1_COLOR_F {
 
 fn d2d_rect(r: RectF) -> D2D_RECT_F {
     D2D_RECT_F { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h }
+}
+
+/// Points round a circle from the top, clockwise, for `part` (0..=1) of it.
+fn arc_points(cx: f32, cy: f32, r: f32, part: f32) -> Vec<Vector2> {
+    const STEPS: f32 = 96.0;
+    let part = part.clamp(0.0, 1.0);
+    let n = (STEPS * part).ceil().max(1.0) as usize;
+    (0..=n)
+        .map(|i| {
+            let (sin, cos) = (TAU * part * i as f32 / n as f32).sin_cos();
+            Vector2 { x: cx + r * sin, y: cy - r * cos }
+        })
+        .collect()
 }
 
 pub struct Painter<'a> {
@@ -352,6 +366,15 @@ impl Painter<'_> {
     /// A round-capped line (or polyline).
     pub fn stroke(&mut self, pts: &[Vector2], width: f32, c: Rgba) {
         self.path(pts, false, width, c);
+    }
+
+    /// A ring: a faint full track plus the filled `part` (0..=1) of it, drawn
+    /// clockwise from the top. Used by the System page rings.
+    pub fn ring(&mut self, cx: f32, cy: f32, r: f32, width: f32, part: f32, c: Rgba) {
+        let track = arc_points(cx, cy, r, 1.0);
+        self.stroke(&track, width, Rgba(c.0, c.1, c.2, 0x30));
+        let filled = arc_points(cx, cy, r, part);
+        self.stroke(&filled, width, c);
     }
 
     /// A smooth area chart of values in 0..=1, oldest first. The newest value
@@ -673,5 +696,20 @@ mod tests {
             assert!(all.len() <= 3, "{scale}");
         }
         assert!(moved.is_empty(), "{} of 350 differ: {:?}", moved.len(), &moved[..moved.len().min(12)]);
+    }
+
+    fn near(a: Vector2, x: f32, y: f32) -> bool {
+        (a.x - x).abs() < 0.01 && (a.y - y).abs() < 0.01
+    }
+
+    #[test]
+    fn ring_points_start_at_the_top_and_run_clockwise() {
+        let quarter = arc_points(0.0, 0.0, 10.0, 0.25);
+        assert!(near(quarter[0], 0.0, -10.0), "starts at the top");
+        assert!(near(*quarter.last().unwrap(), 10.0, 0.0), "a quarter on is the right edge");
+        let full = arc_points(0.0, 0.0, 10.0, 1.0);
+        assert!(near(*full.last().unwrap(), 0.0, -10.0), "a full turn comes back to the top");
+        assert_eq!(arc_points(0.0, 0.0, 10.0, 0.0).len(), 2, "an empty part is still a point");
+        assert_eq!(arc_points(0.0, 0.0, 10.0, 2.0).len(), 97, "overfull clamps to one turn");
     }
 }

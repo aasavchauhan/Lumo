@@ -55,12 +55,12 @@ git fetch upstream
 - **#3 System page polish** (`polish`)
   - [ ] Battery % + Battery Health
   - [ ] Network: Wi-Fi name, speed, live up/down + small graph
-  - [ ] Performance: CPU / RAM / Disk with sparklines
+  - [x] Performance: CPU / RAM / Disk with sparklines (rings + details row added 2026-12-11; battery, Wi-Fi name and volume need new data sources, not done)
   - [ ] Volume slider with device name
 - **#4 Clipboard redesign** (`polish`)
-  - [ ] Filters with counts: All / Text / Images / Links
-  - [ ] Search, pin, delete
-  - [ ] Detail pane + big Copy button
+  - [x] Filters with counts: All / Text / Images / Links (counts added 2026-12-11; Files tab also exists)
+  - [x] Search, pin, delete
+  - [x] Detail pane + big Copy button (added 2026-12-11; card click now selects instead of copying)
 
 ### v0.3 Drop
 - **#5 Phone-to-PC Drop (Vayli Drop style)** (`feature`)
